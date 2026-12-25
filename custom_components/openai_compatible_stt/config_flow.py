@@ -27,8 +27,8 @@ from .const import (
     DEFAULT_REALTIME,
     DEFAULT_NOISE_REDUCTION,
     DOMAIN,
-    NOISE_REDUCTION_OPTIONS,
 )
+from .helpers import normalize_api_url
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ async def validate_connection(hass: HomeAssistant, api_key: str, api_url: str) -
 
     try:
         async with session.get(
-            f"{api_url}/models",
+            f"{normalize_api_url(api_url)}/models",
             headers=headers,
             timeout=aiohttp.ClientTimeout(total=10),
         ) as response:
@@ -53,7 +53,7 @@ async def validate_connection(hass: HomeAssistant, api_key: str, api_url: str) -
                 return {"error": "cannot_connect"}
 
             return {"title": "OpenAI STT"}
-    except aiohttp.ClientError:
+    except (aiohttp.ClientError, TimeoutError):
         return {"error": "cannot_connect"}
     except Exception as err:
         _LOGGER.exception("Unexpected exception: %s", err)
@@ -70,7 +70,7 @@ async def fetch_models(hass: HomeAssistant, api_key: str, api_url: str) -> list[
 
     try:
         async with session.get(
-            f"{api_url}/models",
+            f"{normalize_api_url(api_url)}/models",
             headers=headers,
             timeout=aiohttp.ClientTimeout(total=10),
         ) as response:
@@ -123,7 +123,9 @@ class OpenAISTTConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             self._api_key = user_input.get(CONF_API_KEY, "")
-            self._api_url = user_input.get(CONF_API_URL, DEFAULT_API_URL)
+            self._api_url = normalize_api_url(
+                user_input.get(CONF_API_URL, DEFAULT_API_URL)
+            )
             self._name = user_input.get("name", "OpenAI STT")
 
             result = await validate_connection(self.hass, self._api_key, self._api_url)
@@ -146,7 +148,7 @@ class OpenAISTTConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="user",
-            data_schema=data_schema,
+            data_schema=self.add_suggested_values_to_schema(data_schema, user_input),
             errors=errors,
         )
 
@@ -209,28 +211,29 @@ class OpenAISTTConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         config_entry: config_entries.ConfigEntry,
     ) -> OpenAISTTOptionsFlow:
         """Get the options flow for this handler."""
-        return OpenAISTTOptionsFlow(config_entry)
+        return OpenAISTTOptionsFlow()
 
 
-class OpenAISTTOptionsFlow(config_entries.OptionsFlowWithConfigEntry):
+class OpenAISTTOptionsFlow(config_entries.OptionsFlow):
     """Handle options flow for OpenAI STT."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Manage the options."""
-        if user_input is not None:
-            if "friendly_name" in user_input:
-                self.hass.config_entries.async_update_entry(
-                    self.config_entry,
-                    title=user_input["friendly_name"]
-                )
-                user_input = {k: v for k, v in user_input.items() if k != "friendly_name"}
+        # OptionsFlow.config_entry does not exist before Home Assistant 2024.11
+        entry = self.hass.config_entries.async_get_entry(self.handler)
 
+        if user_input is not None:
+            title = user_input.pop("friendly_name", entry.title)
+            # Update both at once so the entry reloads only once
+            self.hass.config_entries.async_update_entry(
+                entry, title=title, options=user_input
+            )
             return self.async_create_entry(title="", data=user_input)
 
-        options = self.config_entry.options
-        config_data = self.config_entry.data
+        options = entry.options
+        config_data = entry.data
 
         # Try to fetch models for the dropdown
         available_models = await fetch_models(
@@ -267,7 +270,7 @@ class OpenAISTTOptionsFlow(config_entries.OptionsFlowWithConfigEntry):
             {
                 vol.Optional(
                     "friendly_name",
-                    default=self.config_entry.title,
+                    default=entry.title,
                 ): selector({
                     "text": {
                         "type": "text",
@@ -279,7 +282,10 @@ class OpenAISTTOptionsFlow(config_entries.OptionsFlowWithConfigEntry):
                 ): model_selector,
                 vol.Optional(
                     CONF_PROMPT,
-                    default=options.get(CONF_PROMPT, DEFAULT_PROMPT),
+                    # A default would restore the old prompt when the user clears it
+                    description={
+                        "suggested_value": options.get(CONF_PROMPT, DEFAULT_PROMPT)
+                    },
                 ): selector({
                     "text": {
                         "multiline": True,
