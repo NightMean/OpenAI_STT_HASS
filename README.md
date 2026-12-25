@@ -46,12 +46,11 @@ Also works with OpenAI's hosted API and any other server that implements the [Op
 |-------|----------|-------------|
 | **API Key** | No | Leave empty for servers that don't require authentication (e.g., OlliteRT) |
 | **API URL** | Yes | Base URL of your server (e.g., `http://192.168.1.100:8000/v1` for OlliteRT) |
-| **Model Name** | Yes | The model to use — enter any name your server supports |
 | **Name** | No | Friendly name for this STT instance |
 
-4. Click **Submit**
+4. Click **Submit**, then select one of the detected models or type any model name your server supports
 
-After setup, click **Configure** on the integration card to adjust:
+After setup, click **Configure** on the integration card to adjust these settings. Changes apply immediately, without a restart:
 - Model name, prompt, temperature
 - Realtime API mode (OpenAI only)
 - Noise reduction (Realtime API only)
@@ -71,7 +70,9 @@ After setup, click **Configure** on the integration card to adjust:
 2. Add the integration with:
    - **API Key:** Your OpenAI API key
    - **API URL:** `https://api.openai.com/v1` (default)
-   - **Model Name:** `gpt-4o-mini-transcribe`, `gpt-4o-transcribe`, or `whisper-1`
+   - **Model Name:** `gpt-transcribe`, or `gpt-live-transcribe` with the Realtime API enabled
+
+OpenAI shuts down `whisper-1`, `gpt-4o-transcribe`, and `gpt-4o-mini-transcribe` on February 26, 2027. This does not affect self-hosted servers that use the same model names.
 
 ### YAML Configuration (Legacy)
 
@@ -85,7 +86,7 @@ stt:
     prompt: ""
     temperature: 0
     realtime: false
-    noise_reduction: null
+    noise_reduction: none
 ```
 
 ### Configuration Parameters
@@ -104,7 +105,7 @@ stt:
 
 1. **Can't connect** — Verify the API URL is reachable from your Home Assistant instance. For OlliteRT, ensure the phone and HA are on the same network.
 2. **Authentication errors** — Check your API key. For local servers without auth, make sure the API key field is empty.
-3. **No transcription results** — Verify the model name matches what your server offers. Check HA logs for details.
+3. **No transcription results** — Verify the model name matches what your server offers. Check HA logs for details. Requests time out after 60 seconds, which allows for a model that loads on first use.
 4. **Check logs** — Go to **Settings** → **System** → **Logs** and filter for `openai_compatible_stt`.
 
 ## License
