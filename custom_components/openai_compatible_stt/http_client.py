@@ -6,24 +6,24 @@ from collections.abc import AsyncIterable
 import io
 import logging
 import time
+from typing import Final
 import wave
 
-from aiohttp import ClientError, ClientResponseError, FormData
+from aiohttp import ClientError, ClientResponseError, ClientTimeout, FormData
 
-from homeassistant.components.stt import SpeechMetadata, SpeechResult, SpeechResultState
+from homeassistant.components.stt import (
+    AudioFormats,
+    SpeechMetadata,
+    SpeechResult,
+    SpeechResultState,
+)
+
+from .helpers import convert_language_code, normalize_api_url, uses_language_list
 
 _LOGGER = logging.getLogger(__name__)
 
-
-def _convert_language_code(language: str) -> str:
-    """Convert BCP 47 language code to ISO 639-1 code for OpenAI API.
-
-    Home Assistant uses BCP 47 (e.g., 'en-US'), but OpenAI expects ISO 639-1 (e.g., 'en').
-    Special handling for Chinese: zh-CN -> zh, zh-TW -> zh
-    """
-    if "-" in language:
-        return language.split("-")[0]
-    return language
+# Covers on-device servers that load the model on the first request (in seconds)
+HTTP_TIMEOUT: Final = 60
 
 
 class OpenAIHTTPClient:
@@ -41,7 +41,7 @@ class OpenAIHTTPClient:
         """Initialize the HTTP client."""
         self.client = client
         self.api_key = api_key
-        self.api_url = api_url
+        self.api_url = normalize_api_url(api_url)
         self.model = model
         self.prompt = prompt
         self.temperature = temperature
@@ -65,7 +65,7 @@ class OpenAIHTTPClient:
         return wav_stream.getvalue()
 
     def _prepare_request_data(
-        self, language: str, wav_data: bytes
+        self, metadata: SpeechMetadata, audio_data: bytes
     ) -> tuple[dict, FormData]:
         """Prepare headers and form data for the API request."""
         headers = {}
@@ -73,22 +73,39 @@ class OpenAIHTTPClient:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
         # Convert BCP 47 language code to ISO 639-1 for OpenAI API
-        openai_language = _convert_language_code(language)
+        openai_language = convert_language_code(metadata.language)
 
         form = FormData()
-        form.add_field(
-            "file", wav_data, filename="whisper_audio.wav", content_type="audio/wav"
-        )
+        if metadata.format == AudioFormats.OGG:
+            # Already a complete container, unlike the raw PCM sent as "wav"
+            form.add_field(
+                "file",
+                audio_data,
+                filename="whisper_audio.ogg",
+                content_type="audio/ogg",
+            )
+        else:
+            form.add_field(
+                "file",
+                self._convert_to_wav(metadata, audio_data),
+                filename="whisper_audio.wav",
+                content_type="audio/wav",
+            )
         form.add_field("model", self.model)
-        form.add_field("language", openai_language)
-        form.add_field("prompt", self.prompt)
+        if uses_language_list(self.model):
+            form.add_field("languages[]", openai_language)
+        else:
+            form.add_field("language", openai_language)
+        # Some models reject the prompt field, so only send it when it is set
+        if self.prompt:
+            form.add_field("prompt", self.prompt)
         form.add_field("temperature", str(self.temperature))
         form.add_field("response_format", "json")
 
         _LOGGER.debug(
             "Preparing request to API with parameters: model=%s, language=%s (converted to %s), prompt=%s, temperature=%s",
             self.model,
-            language,
+            metadata.language,
             openai_language,
             self.prompt,
             self.temperature,
@@ -110,7 +127,7 @@ class OpenAIHTTPClient:
                 url,
                 headers=headers,
                 data=form,
-                timeout=10,
+                timeout=ClientTimeout(total=HTTP_TIMEOUT),
             )
             response.raise_for_status()
             result = await response.json()
@@ -138,6 +155,9 @@ class OpenAIHTTPClient:
             else:
                 _LOGGER.error("HTTP error: %s", err)
             return SpeechResult("", SpeechResultState.ERROR)
+        except TimeoutError:
+            _LOGGER.error("No response from %s within %d seconds", url, HTTP_TIMEOUT)
+            return SpeechResult("", SpeechResultState.ERROR)
         except Exception:
             _LOGGER.exception("Error sending audio")
             return SpeechResult("", SpeechResultState.ERROR)
@@ -147,12 +167,8 @@ class OpenAIHTTPClient:
     ) -> SpeechResult:
         """Process audio stream via HTTP POST to OpenAI Transcription API."""
 
-        # Collect and convert audio data
         audio_data = await self._collect_audio_data(stream)
-        wav_data = self._convert_to_wav(metadata, audio_data)
-
-        # Prepare request data
-        headers, form = self._prepare_request_data(metadata.language, wav_data)
+        headers, form = self._prepare_request_data(metadata, audio_data)
 
         # Send request and get response
         url = f"{self.api_url}/audio/transcriptions"

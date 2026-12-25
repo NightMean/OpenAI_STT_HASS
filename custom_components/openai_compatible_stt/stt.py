@@ -39,6 +39,7 @@ from .const import (
     DEFAULT_REALTIME,
     DEFAULT_TEMPERATURE,
     DOMAIN,
+    NOISE_REDUCTION_OPTIONS,
 )
 from .http_client import OpenAIHTTPClient
 from .websocket_client import OpenAIWebSocketClient
@@ -49,11 +50,7 @@ _LOGGER = logging.getLogger(__name__)
 CONF_TEMP = "temperature"
 DEFAULT_TEMP = DEFAULT_TEMPERATURE
 
-SUPPORTED_NOISE_REDUCTION = [
-    None,
-    "near_field",
-    "far_field",
-]
+SUPPORTED_NOISE_REDUCTION = [None, *NOISE_REDUCTION_OPTIONS]
 
 SUPPORTED_LANGUAGES = [
     "af-ZA",  # Afrikaans
@@ -144,6 +141,9 @@ async def async_get_engine(
     hass: HomeAssistant, config: dict, discovery_info: dict | None = None
 ) -> OpenAISTTProvider:
     """Return the OpenAI STT provider (legacy YAML support)."""
+    # The stt integration passes the YAML through without applying PLATFORM_SCHEMA
+    config = PLATFORM_SCHEMA(config)
+
     api_key = config[CONF_API_KEY]
     api_url = config.get(CONF_API_URL, DEFAULT_API_URL)
     model = config.get(CONF_MODEL, DEFAULT_MODEL)
@@ -234,11 +234,15 @@ class OpenAISTTProvider(Provider):
     @property
     def supported_formats(self) -> list[AudioFormats]:
         """Return a list of supported formats."""
+        if self._realtime:
+            return [AudioFormats.WAV]
         return [AudioFormats.WAV, AudioFormats.OGG]
 
     @property
     def supported_codecs(self) -> list[AudioCodecs]:
         """Return a list of supported codecs."""
+        if self._realtime:
+            return [AudioCodecs.PCM]
         return [AudioCodecs.PCM, AudioCodecs.OPUS]
 
     @property
@@ -324,11 +328,15 @@ class OpenAISTTEntity(SpeechToTextEntity):
     @property
     def supported_formats(self) -> list[AudioFormats]:
         """Return a list of supported formats."""
+        if self._realtime:
+            return [AudioFormats.WAV]
         return [AudioFormats.WAV, AudioFormats.OGG]
 
     @property
     def supported_codecs(self) -> list[AudioCodecs]:
         """Return a list of supported codecs."""
+        if self._realtime:
+            return [AudioCodecs.PCM]
         return [AudioCodecs.PCM, AudioCodecs.OPUS]
 
     @property
