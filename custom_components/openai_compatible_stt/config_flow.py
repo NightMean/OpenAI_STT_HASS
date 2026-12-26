@@ -50,13 +50,21 @@ def _default_model(models: list[str]) -> str:
 
 def _breaks_transcription(response: aiohttp.ClientResponse, api_key: str) -> bool:
     """Return whether a redirect would make every transcription request fail."""
-    # These turn the POST into a GET without audio
-    if any(item.status in (301, 302, 303) for item in response.history):
-        return True
-    # aiohttp removes the API key when a redirect leads to another server
-    return bool(api_key and response.history) and (
-        response.history[0].url.origin() != response.url.origin()
+    other_server = any(
+        item.url.origin() != response.url.origin() for item in response.history
     )
+    if other_server and api_key:
+        # aiohttp removes the API key when a redirect leads to another server
+        return True
+    if (
+        response.history
+        and not other_server
+        and response.history[0].url.path.rstrip("/") == response.url.path.rstrip("/")
+    ):
+        # Only a "/" was added to /models, which does not affect transcription
+        return False
+    # These turn the POST into a GET without audio
+    return any(item.status in (301, 302, 303) for item in response.history)
 
 
 async def validate_connection(hass: HomeAssistant, api_key: str, api_url: str) -> dict[str, str]:
@@ -178,7 +186,7 @@ class OpenAISTTConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> FlowResult:
         """Handle the model selection step."""
         if user_input is not None:
-            model = user_input.get(CONF_MODEL, DEFAULT_MODEL)
+            model = user_input.get(CONF_MODEL, DEFAULT_MODEL).strip()
 
             return self.async_create_entry(
                 title=self._name,
@@ -248,6 +256,8 @@ class OpenAISTTOptionsFlow(config_entries.OptionsFlow):
 
         if user_input is not None:
             title = user_input.pop("friendly_name", entry.title)
+            if CONF_MODEL in user_input:
+                user_input[CONF_MODEL] = user_input[CONF_MODEL].strip()
             # Update both at once so the entry reloads only once
             self.hass.config_entries.async_update_entry(
                 entry, title=title, options=user_input
