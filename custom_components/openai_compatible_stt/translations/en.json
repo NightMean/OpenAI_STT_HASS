@@ -44,7 +44,7 @@
           "model": "Model Name",
           "prompt": "Prompt (optional)",
           "temperature": "Temperature",
-          "realtime": "Enable Realtime API (beta)",
+          "realtime": "Enable Realtime API",
           "noise_reduction": "Noise Reduction"
         },
         "data_description": {

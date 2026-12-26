@@ -1,6 +1,6 @@
 # OpenAI-Compatible Speech-To-Text for Home Assistant
 
-A Home Assistant custom integration for speech-to-text using any **OpenAI-compatible Whisper endpoint** — primarily designed for use with [**OlliteRT**](https://github.com/NightMean/ollitert), an on-device LLM server that runs Whisper models locally on Android.
+A Home Assistant custom integration for speech-to-text using any **OpenAI-compatible Whisper endpoint** — primarily designed for use with [**OlliteRT**](https://github.com/NightMean/ollitert), an on-device LLM server for Android. It transcribes speech with audio-capable models such as Gemma 4.
 
 Also works with OpenAI's hosted API and any other server that implements the [OpenAI Audio Transcription API](https://platform.openai.com/docs/api-reference/audio/createTranscription).
 
@@ -12,10 +12,10 @@ Also works with OpenAI's hosted API and any other server that implements the [Op
 - **Auto-discover models** — Automatically fetches available models from your server's `/models` endpoint, with manual text input as fallback
 - **Custom model names** — Enter any model name your server supports (e.g., `whisper-1`, `moonshine-base`, `whisper-large-v3`)
 - **Optional API key** — No key required for local servers like OlliteRT
-- **Full UI configuration** — Set up and manage everything through Home Assistant's UI
+- **UI configuration** — Set up the integration and change its options in Home Assistant's UI
 - **Multiple instances** — Create multiple STT entities with different servers/models
 - **65+ language variants** — Broad language support via BCP 47 codes
-- **Realtime API support** — OpenAI's streaming WebSocket transcription (beta)
+- **Realtime API support** — OpenAI's streaming WebSocket transcription
 - **Advanced options** — Prompt, temperature, and noise reduction settings
 
 ## Installation
@@ -25,7 +25,7 @@ Also works with OpenAI's hosted API and any other server that implements the [Op
 1. Open **HACS** in Home Assistant
 2. Click the **three dots** (⋮) in the upper right → **Custom repositories**
 3. Add: `https://github.com/NightMean/OpenAI_STT_HASS`
-4. Select **Integration** as the category → **Add**
+4. Select **Integration** as the type → **Add**
 5. Find the integration and click **Download**
 6. **Restart** Home Assistant
 
@@ -48,17 +48,19 @@ Also works with OpenAI's hosted API and any other server that implements the [Op
 | **API URL** | Yes | Base URL of your server (e.g., `http://192.168.1.100:8000/v1` for OlliteRT) |
 | **Name** | No | Friendly name for this STT instance |
 
-4. Click **Submit**, then select one of the detected models or type any model name your server supports
+4. Click **Submit**, then select one of the detected models or type any model name your server supports. If setup finds no model list, check that the API URL is correct (it usually ends in `/v1`)
 
 After setup, click **Configure** on the integration card to adjust these settings. Changes apply immediately, without a restart:
 - Model name, prompt, temperature
 - Realtime API mode (OpenAI only)
 - Noise reduction (Realtime API only)
 
+To change the API key or API URL, delete the integration entry and add it again.
+
 ### Example: OlliteRT Setup
 
 1. Install and start [OlliteRT](https://github.com/NightMean/ollitert) on your Android device
-2. Load a Whisper model in OlliteRT
+2. Load a model with audio support in OlliteRT (e.g., Gemma 4 E2B)
 3. In Home Assistant, add the integration with:
    - **API Key:** *(leave empty)*
    - **API URL:** `http://<phone-ip>:8000/v1`
@@ -76,10 +78,12 @@ OpenAI shuts down `whisper-1`, `gpt-4o-transcribe`, and `gpt-4o-mini-transcribe`
 
 ### YAML Configuration (Legacy)
 
+> [!WARNING]
+> Use the UI setup if your server needs an API key. At every start, Home Assistant writes the YAML settings below to its log as an error, including `api_key` in plain text, even with `!secret`. The configuration still works.
+
 ```yaml
 stt:
   - platform: openai_compatible_stt
-    api_key: YOUR_API_KEY  # optional for local servers
     api_url: http://192.168.1.100:8000/v1
     model: whisper-1
     # Optional
@@ -105,7 +109,7 @@ stt:
 
 1. **Can't connect** — Verify the API URL is reachable from your Home Assistant instance. For OlliteRT, ensure the phone and HA are on the same network.
 2. **Authentication errors** — Check your API key. For local servers without auth, make sure the API key field is empty.
-3. **No transcription results** — Verify the model name matches what your server offers. Check HA logs for details. Requests time out after 60 seconds, which allows for a model that loads on first use.
+3. **No transcription results** — Verify the model name matches what your server offers. The HA log shows the error message from the server. Requests time out after 60 seconds, which allows for a model that loads on first use. In Realtime mode, the limit is 30 seconds after the end of speech.
 4. **Check logs** — Go to **Settings** → **System** → **Logs** and filter for `openai_compatible_stt`.
 
 ## License
