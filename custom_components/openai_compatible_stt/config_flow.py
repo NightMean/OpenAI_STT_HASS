@@ -37,6 +37,28 @@ _LOGGER = logging.getLogger(__name__)
 PREFERRED_MODELS = ("gpt-transcribe", DEFAULT_MODEL)
 
 
+def _default_model(models: list[str]) -> str:
+    """Return the model to preselect; the list can include chat and voice models."""
+    for name in PREFERRED_MODELS:
+        if name in models:
+            return name
+    return next(
+        (m for m in models if "whisper" in m.lower() or "transcri" in m.lower()),
+        models[0],
+    )
+
+
+def _breaks_transcription(response: aiohttp.ClientResponse, api_key: str) -> bool:
+    """Return whether a redirect would make every transcription request fail."""
+    # These turn the POST into a GET without audio
+    if any(item.status in (301, 302, 303) for item in response.history):
+        return True
+    # aiohttp removes the API key when a redirect leads to another server
+    return bool(api_key and response.history) and (
+        response.history[0].url.origin() != response.url.origin()
+    )
+
+
 async def validate_connection(hass: HomeAssistant, api_key: str, api_url: str) -> dict[str, str]:
     """Validate the connection by making a test request."""
     session = async_get_clientsession(hass)
@@ -51,8 +73,7 @@ async def validate_connection(hass: HomeAssistant, api_key: str, api_url: str) -
             headers=headers,
             timeout=aiohttp.ClientTimeout(total=10),
         ) as response:
-            # These redirects turn the transcription POST into a GET without audio
-            if any(item.status in (301, 302, 303) for item in response.history):
+            if _breaks_transcription(response, api_key):
                 return {"error": "redirected"}
             if response.status == 401:
                 return {"error": "invalid_auth"}
@@ -176,10 +197,7 @@ class OpenAISTTConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         errors: dict[str, str] = {}
         if self._available_models:
-            default_model = next(
-                (m for m in PREFERRED_MODELS if m in self._available_models),
-                self._available_models[0],
-            )
+            default_model = _default_model(self._available_models)
             data_schema = vol.Schema(
                 {
                     vol.Required(CONF_MODEL, default=default_model): selector({

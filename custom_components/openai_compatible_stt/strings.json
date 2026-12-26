@@ -30,7 +30,7 @@
       "invalid_auth": "Invalid API key. Please check your API key and try again.",
       "cannot_connect": "Unable to connect to the API server. Please check the API URL and ensure the server is running.",
       "redirected": "The server redirects to a different address. Enter the final address as the API URL (e.g., with https:// instead of http://).",
-      "no_models": "No model list found at this API URL. If your server provides one, the URL is probably wrong (it usually ends in /v1). Otherwise, type a model name to continue.",
+      "no_models": "The server did not return any models. Check that the API URL is correct (it usually ends in /v1), that the API key is valid, and that a model is installed. You can also type a model name to continue.",
       "unknown": "An unexpected error occurred. Please try again."
     }
   },
@@ -51,7 +51,7 @@
           "friendly_name": "A friendly name for this STT entity (e.g., 'Kitchen Voice', 'Bedroom Assistant')",
           "model": "The STT model name to use. Select from detected models or type a custom name.",
           "prompt": "Optional prompt to guide transcription style and vocabulary",
-          "temperature": "Model temperature (0-1). Lower is more deterministic, higher is more creative.",
+          "temperature": "Model temperature (0-1). Lower is more deterministic, higher is more creative. Not used with the Realtime API.",
           "realtime": "Enable OpenAI Realtime API for streaming transcription (OpenAI only)",
           "noise_reduction": "Type of noise reduction to apply (Realtime API only)"
         }
