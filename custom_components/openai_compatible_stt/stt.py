@@ -41,6 +41,7 @@ from .const import (
     DOMAIN,
     NOISE_REDUCTION_OPTIONS,
 )
+from .helpers import redact_url
 from .http_client import OpenAIHTTPClient
 from .websocket_client import OpenAIWebSocketClient
 
@@ -177,7 +178,7 @@ async def async_setup_entry(
         _LOGGER.debug(
             "Setting up OpenAI STT entity with: model=%s, api_url=%s, realtime=%s, temperature=%s",
             model,
-            api_url,
+            redact_url(api_url),
             realtime,
             temperature,
         )

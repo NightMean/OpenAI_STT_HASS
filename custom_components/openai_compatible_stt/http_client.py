@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterable
 import io
+import json
 import logging
 import time
 from typing import Final
@@ -18,7 +19,13 @@ from homeassistant.components.stt import (
     SpeechResultState,
 )
 
-from .helpers import convert_language_code, normalize_api_url, uses_language_list
+from .helpers import (
+    convert_language_code,
+    error_reason,
+    normalize_api_url,
+    redact_url,
+    uses_language_list,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,9 +55,7 @@ class OpenAIHTTPClient:
 
     async def _collect_audio_data(self, stream: AsyncIterable[bytes]) -> bytes:
         """Collect all audio data from the stream."""
-        audio_data = b""
-        async for chunk in stream:
-            audio_data += chunk
+        audio_data = b"".join([chunk async for chunk in stream])
         _LOGGER.debug("Audio data size: %d bytes", len(audio_data))
         return audio_data
 
@@ -113,6 +118,13 @@ class OpenAIHTTPClient:
 
         return headers, form
 
+    def _read_reason(self, body: str) -> str:
+        """Return the reason from an error body, which is not always JSON."""
+        try:
+            return error_reason(json.loads(body), self.api_key)
+        except json.JSONDecodeError:
+            return error_reason(body, self.api_key)
+
     async def _send_request(
         self,
         url: str,
@@ -123,20 +135,44 @@ class OpenAIHTTPClient:
         try:
             start_time = time.perf_counter()
 
-            response = await self.client.post(
+            async with self.client.post(
                 url,
                 headers=headers,
                 data=form,
                 timeout=ClientTimeout(total=HTTP_TIMEOUT),
-            )
-            response.raise_for_status()
-            result = await response.json()
+            ) as response:
+                # A 301 or 302 redirect turns the POST into a GET without the audio
+                if response.method != "POST":
+                    _LOGGER.error(
+                        "%s redirects to %s. Set the API URL to the final address",
+                        redact_url(url),
+                        redact_url(str(response.url.with_query(None))),
+                    )
+                    return SpeechResult("", SpeechResultState.ERROR)
+                if response.status >= 400:
+                    _LOGGER.error(
+                        "HTTP %d from %s: %s",
+                        response.status,
+                        redact_url(url),
+                        self._read_reason(await response.text(errors="replace"))
+                        or response.reason,
+                    )
+                    return SpeechResult("", SpeechResultState.ERROR)
+                result = await response.json()
             _LOGGER.debug("API response: %s", result)
 
             duration = time.perf_counter() - start_time
             _LOGGER.debug("Transcription duration: %.2f seconds", duration)
 
-            final_text = result.get("text", "").strip()
+            if not isinstance(result, dict) or "text" not in result:
+                _LOGGER.error(
+                    "Response from %s has no transcript: %s",
+                    redact_url(url),
+                    error_reason(result, self.api_key),
+                )
+                return SpeechResult("", SpeechResultState.ERROR)
+
+            final_text = (result["text"] or "").strip()
 
             _LOGGER.debug("Transcription result: %s", final_text)
 
@@ -151,12 +187,17 @@ class OpenAIHTTPClient:
                 error_msg = f"HTTP {err.status}"
                 if err.message:
                     error_msg += f": {err.message}"
-                _LOGGER.error("%s - %s", error_msg, err.request_info.url)
+                _LOGGER.error("%s - %s", error_msg, redact_url(url))
             else:
                 _LOGGER.error("HTTP error: %s", err)
             return SpeechResult("", SpeechResultState.ERROR)
         except TimeoutError:
-            _LOGGER.error("No response from %s within %d seconds", url, HTTP_TIMEOUT)
+            _LOGGER.error(
+                "No response from %s within %d seconds", redact_url(url), HTTP_TIMEOUT
+            )
+            return SpeechResult("", SpeechResultState.ERROR)
+        except json.JSONDecodeError as err:
+            _LOGGER.error("Invalid JSON from %s: %s", redact_url(url), err)
             return SpeechResult("", SpeechResultState.ERROR)
         except Exception:
             _LOGGER.exception("Error sending audio")
@@ -168,10 +209,14 @@ class OpenAIHTTPClient:
         """Process audio stream via HTTP POST to OpenAI Transcription API."""
 
         audio_data = await self._collect_audio_data(stream)
+        if not audio_data:
+            _LOGGER.debug("No audio received, skipping the request")
+            return SpeechResult("", SpeechResultState.SUCCESS)
+
         headers, form = self._prepare_request_data(metadata, audio_data)
 
         # Send request and get response
         url = f"{self.api_url}/audio/transcriptions"
-        _LOGGER.debug("Sending request to API: %s", url)
+        _LOGGER.debug("Sending request to API: %s", redact_url(url))
 
         return await self._send_request(url, headers, form)

@@ -13,9 +13,18 @@ from aiohttp import ClientError, ClientWebSocketResponse, WSMsgType
 
 from homeassistant.components.stt import SpeechMetadata, SpeechResult, SpeechResultState
 
-from .helpers import convert_language_code, normalize_api_url, uses_language_list
+from .helpers import (
+    convert_language_code,
+    error_reason,
+    normalize_api_url,
+    redact_url,
+    uses_language_list,
+)
 
 _LOGGER = logging.getLogger(__name__)
+
+# Maximum time to open the connection (in seconds)
+CONNECT_TIMEOUT: Final = 10
 
 # Maximum time to wait for the transcript once all audio is sent (in seconds)
 WEBSOCKET_TIMEOUT: Final = 30
@@ -66,11 +75,15 @@ class OpenAIWebSocketClient:
         ws: ClientWebSocketResponse,
         metadata: SpeechMetadata,
         stream: AsyncIterable[bytes],
-    ) -> None:
-        """Resample audio chunks, send them to the server and commit the buffer."""
+    ) -> bool:
+        """Resample audio chunks, send them to the server and commit the buffer.
+
+        Return whether there was any audio; the server rejects an empty buffer.
+        """
         frame_size = SAMPLE_WIDTH * metadata.channel
         pending = b""
         state = None
+        has_audio = False
 
         async for chunk in stream:
             if not chunk:
@@ -89,6 +102,7 @@ class OpenAIWebSocketClient:
                 state,
             )
             pending = pending[usable:]
+            has_audio = True
             await ws.send_json(
                 {
                     "type": "input_audio_buffer.append",
@@ -96,8 +110,13 @@ class OpenAIWebSocketClient:
                 }
             )
 
+        if not has_audio:
+            _LOGGER.debug("No audio received, skipping the commit")
+            return False
+
         _LOGGER.debug("Audio sent, committing buffer")
         await ws.send_json({"type": "input_audio_buffer.commit"})
+        return True
 
     async def _receive_transcription(self, ws: ClientWebSocketResponse) -> str:
         """Wait for the final transcript, raising if the server reports a failure."""
@@ -114,10 +133,11 @@ class OpenAIWebSocketClient:
             if event == f"{_TRANSCRIPTION_EVENT}.completed":
                 return data.get("transcript") or ""
             if event in ("error", f"{_TRANSCRIPTION_EVENT}.failed"):
-                error = data.get("error") or {}
-                raise TranscriptionError(error.get("message") or f"Received {event}")
+                raise TranscriptionError(error_reason(data, self.api_key))
 
-        raise TranscriptionError("Connection closed before a transcript was received")
+        raise TranscriptionError(
+            f"Connection closed (code {ws.close_code}) before a transcript was received"
+        )
 
     def _create_session_config(self, language: str) -> dict:
         """Create configuration for the transcription session."""
@@ -164,8 +184,8 @@ class OpenAIWebSocketClient:
                 (send_task, recv_task), return_when=asyncio.FIRST_COMPLETED
             )
             # The receiver only finishes first on failure; its error is the root cause
-            if not recv_task.done():
-                await send_task
+            if not recv_task.done() and not await send_task:
+                return ""
             async with asyncio.timeout(WEBSOCKET_TIMEOUT):
                 return await recv_task
         finally:
@@ -184,8 +204,13 @@ class OpenAIWebSocketClient:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
         try:
-            _LOGGER.debug("Opening WebSocket connection to %s", uri)
-            async with self.client.ws_connect(uri, headers=headers, heartbeat=30) as ws:
+            _LOGGER.debug("Opening WebSocket connection to %s", redact_url(uri))
+            async with (
+                asyncio.timeout(CONNECT_TIMEOUT) as connect_timeout,
+                self.client.ws_connect(uri, headers=headers, heartbeat=30) as ws,
+            ):
+                # Connected; the length of the speech must not count
+                connect_timeout.reschedule(None)
                 config = self._create_session_config(metadata.language)
                 _LOGGER.debug("Sending configuration: %s", config)
                 await ws.send_json(config)
@@ -194,7 +219,7 @@ class OpenAIWebSocketClient:
             _LOGGER.error("Realtime transcription failed: %s", err)
             return SpeechResult("", SpeechResultState.ERROR)
         except TimeoutError:
-            _LOGGER.error("Timeout waiting for realtime transcription")
+            _LOGGER.error("No response in time from %s", redact_url(uri))
             return SpeechResult("", SpeechResultState.ERROR)
         except ClientError as err:
             _LOGGER.error("WebSocket connection error: %s", err)
