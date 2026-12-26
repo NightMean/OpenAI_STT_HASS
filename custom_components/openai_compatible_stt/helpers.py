@@ -13,10 +13,6 @@ _LANGUAGE_LIST_MODELS = ("gpt-transcribe", "gpt-live-transcribe")
 
 _MAX_REASON_LENGTH = 500
 
-# The second form matches an unescaped "/" in the password, but not "host:port/"
-# or an IPv6 address. An "@" in the path must stay: the server name is before it.
-_URL_CREDENTIALS = re.compile(r"(?<=://)(?:[^/]*|[^/:@\[]*:(?!\d+/)[^\s@]*)@")
-
 
 def normalize_api_url(api_url: str) -> str:
     """Strip whitespace and trailing slashes so endpoint paths can be appended."""
@@ -25,7 +21,9 @@ def normalize_api_url(api_url: str) -> str:
 
 def redact_url(text: str) -> str:
     """Remove user names and passwords from URLs so the text can be logged."""
-    return _URL_CREDENTIALS.sub("", text)
+    # Hide everything up to the last "@", because a password can contain an unescaped
+    # "/" or space. An "@" in the path also hides the server name, which is safer.
+    return re.sub(r"(?<=://).*@", "***@", text)
 
 
 def redact_key(text: str, api_key: str) -> str:
