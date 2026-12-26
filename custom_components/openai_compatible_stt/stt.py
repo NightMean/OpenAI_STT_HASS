@@ -142,8 +142,10 @@ async def async_get_engine(
     hass: HomeAssistant, config: dict, discovery_info: dict | None = None
 ) -> OpenAISTTProvider:
     """Return the OpenAI STT provider (legacy YAML support)."""
-    # The stt integration passes the YAML through without applying PLATFORM_SCHEMA
-    config = PLATFORM_SCHEMA(config)
+    # The stt integration passes the YAML through without applying PLATFORM_SCHEMA.
+    # Existing setups can have blank or extra keys, which must not stop the provider.
+    schema = PLATFORM_SCHEMA.extend({}, extra=vol.REMOVE_EXTRA)
+    config = schema({key: value for key, value in config.items() if value is not None})
 
     api_key = config[CONF_API_KEY]
     api_url = config.get(CONF_API_URL, DEFAULT_API_URL)
