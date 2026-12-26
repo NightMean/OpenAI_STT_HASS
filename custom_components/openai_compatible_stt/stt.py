@@ -51,8 +51,6 @@ _LOGGER = logging.getLogger(__name__)
 CONF_TEMP = "temperature"
 DEFAULT_TEMP = DEFAULT_TEMPERATURE
 
-SUPPORTED_NOISE_REDUCTION = [None, *NOISE_REDUCTION_OPTIONS]
-
 SUPPORTED_LANGUAGES = [
     "af-ZA",  # Afrikaans
     "ar-SA",  # Arabic
@@ -121,7 +119,16 @@ SUPPORTED_LANGUAGES = [
     "cy-GB",  # Welsh
 ]
 
-NOISE_REDUCTION_SCHEMA = vol.In(SUPPORTED_NOISE_REDUCTION)
+
+def _normalize_noise_reduction(value: str | bool) -> str:
+    """Accept the ways to write "none" in YAML, such as None, off or an empty text."""
+    text = str(value).lower()
+    return "none" if text in ("", "false") else text
+
+
+NOISE_REDUCTION_SCHEMA = vol.All(
+    _normalize_noise_reduction, vol.In(NOISE_REDUCTION_OPTIONS)
+)
 
 PLATFORM_SCHEMA = cv.PLATFORM_SCHEMA.extend(
     {
