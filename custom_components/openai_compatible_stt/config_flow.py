@@ -28,9 +28,13 @@ from .const import (
     DEFAULT_NOISE_REDUCTION,
     DOMAIN,
 )
-from .helpers import normalize_api_url
+from .helpers import normalize_api_url, redact_url
 
 _LOGGER = logging.getLogger(__name__)
+
+# Preselected in this order when the server offers them. OpenAI shuts down
+# whisper-1 on 2027-02-26, but self-hosted servers keep using that name.
+PREFERRED_MODELS = ("gpt-transcribe", DEFAULT_MODEL)
 
 
 async def validate_connection(hass: HomeAssistant, api_key: str, api_url: str) -> dict[str, str]:
@@ -47,6 +51,9 @@ async def validate_connection(hass: HomeAssistant, api_key: str, api_url: str) -
             headers=headers,
             timeout=aiohttp.ClientTimeout(total=10),
         ) as response:
+            # These redirects turn the transcription POST into a GET without audio
+            if any(item.status in (301, 302, 303) for item in response.history):
+                return {"error": "redirected"}
             if response.status == 401:
                 return {"error": "invalid_auth"}
             if response.status >= 500:
@@ -58,6 +65,19 @@ async def validate_connection(hass: HomeAssistant, api_key: str, api_url: str) -
     except Exception as err:
         _LOGGER.exception("Unexpected exception: %s", err)
         return {"error": "unknown"}
+
+
+def _parse_models(data: Any) -> list[str]:
+    """Return the unique, valid model ids from a /models response."""
+    # OpenAI format: {"data": [{"id": "model-name", ...}, ...]}
+    if isinstance(data, dict):
+        data = data.get("data")
+    # Some servers return a flat list: ["model-1", "model-2"]
+    if not isinstance(data, list):
+        return []
+    ids = (item.get("id") if isinstance(item, dict) else item for item in data)
+    # The dropdown only accepts strings
+    return sorted({model for model in ids if isinstance(model, str) and model})
 
 
 async def fetch_models(hass: HomeAssistant, api_key: str, api_url: str) -> list[str]:
@@ -77,29 +97,9 @@ async def fetch_models(hass: HomeAssistant, api_key: str, api_url: str) -> list[
             if response.status != 200:
                 return []
 
-            data = await response.json()
-
-            # OpenAI format: {"data": [{"id": "model-name", ...}, ...]}
-            if isinstance(data, dict) and "data" in data:
-                models = []
-                for model in data["data"]:
-                    if isinstance(model, dict) and "id" in model:
-                        models.append(model["id"])
-                return sorted(models)
-
-            # Some servers return a flat list: ["model-1", "model-2"]
-            if isinstance(data, list):
-                models = []
-                for item in data:
-                    if isinstance(item, str):
-                        models.append(item)
-                    elif isinstance(item, dict) and "id" in item:
-                        models.append(item["id"])
-                return sorted(models)
-
-            return []
+            return _parse_models(await response.json())
     except Exception:
-        _LOGGER.debug("Failed to fetch models from %s/models", api_url)
+        _LOGGER.debug("Failed to fetch models from %s/models", redact_url(api_url))
         return []
 
 
@@ -122,7 +122,7 @@ class OpenAISTTConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            self._api_key = user_input.get(CONF_API_KEY, "")
+            self._api_key = user_input.get(CONF_API_KEY, "").strip()
             self._api_url = normalize_api_url(
                 user_input.get(CONF_API_URL, DEFAULT_API_URL)
             )
@@ -174,10 +174,11 @@ class OpenAISTTConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 },
             )
 
+        errors: dict[str, str] = {}
         if self._available_models:
-            default_model = (
-                DEFAULT_MODEL if DEFAULT_MODEL in self._available_models
-                else self._available_models[0]
+            default_model = next(
+                (m for m in PREFERRED_MODELS if m in self._available_models),
+                self._available_models[0],
             )
             data_schema = vol.Schema(
                 {
@@ -194,6 +195,8 @@ class OpenAISTTConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 }
             )
         else:
+            # Only a warning: some servers do not have a /models endpoint
+            errors["base"] = "no_models"
             data_schema = vol.Schema(
                 {
                     vol.Required(CONF_MODEL, default=DEFAULT_MODEL): str,
@@ -203,6 +206,7 @@ class OpenAISTTConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="model",
             data_schema=data_schema,
+            errors=errors,
         )
 
     @staticmethod

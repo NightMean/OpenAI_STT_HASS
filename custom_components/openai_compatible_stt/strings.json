@@ -29,10 +29,9 @@
     "error": {
       "invalid_auth": "Invalid API key. Please check your API key and try again.",
       "cannot_connect": "Unable to connect to the API server. Please check the API URL and ensure the server is running.",
+      "redirected": "The server redirects to a different address. Enter the final address as the API URL (e.g., with https:// instead of http://).",
+      "no_models": "No model list found at this API URL. If your server provides one, the URL is probably wrong (it usually ends in /v1). Otherwise, type a model name to continue.",
       "unknown": "An unexpected error occurred. Please try again."
-    },
-    "abort": {
-      "already_configured": "This API endpoint is already configured."
     }
   },
   "options": {
