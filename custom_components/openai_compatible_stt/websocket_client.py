@@ -17,6 +17,7 @@ from .helpers import (
     convert_language_code,
     error_reason,
     normalize_api_url,
+    redact_key,
     redact_url,
     uses_language_list,
 )
@@ -24,7 +25,7 @@ from .helpers import (
 _LOGGER = logging.getLogger(__name__)
 
 # Maximum time to open the connection (in seconds)
-CONNECT_TIMEOUT: Final = 10
+CONNECT_TIMEOUT: Final = 30
 
 # Maximum time to wait for the transcript once all audio is sent (in seconds)
 WEBSOCKET_TIMEOUT: Final = 30
@@ -127,7 +128,7 @@ class OpenAIWebSocketClient:
                 continue
 
             data = msg.json()
-            _LOGGER.debug("Received response: %s", data)
+            _LOGGER.debug("Received response: %s", redact_key(str(data), self.api_key))
 
             event = data.get("type")
             if event == f"{_TRANSCRIPTION_EVENT}.completed":
@@ -141,7 +142,7 @@ class OpenAIWebSocketClient:
 
     def _create_session_config(self, language: str) -> dict:
         """Create configuration for the transcription session."""
-        code = convert_language_code(language)
+        code = convert_language_code(language, self.model)
         transcription: dict = {"model": self.model}
         if uses_language_list(self.model):
             transcription["languages"] = [code]
@@ -222,7 +223,7 @@ class OpenAIWebSocketClient:
             _LOGGER.error("No response in time from %s", redact_url(uri))
             return SpeechResult("", SpeechResultState.ERROR)
         except ClientError as err:
-            _LOGGER.error("WebSocket connection error: %s", err)
+            _LOGGER.error("WebSocket connection error: %s", redact_url(str(err)))
             return SpeechResult("", SpeechResultState.ERROR)
         except Exception:
             _LOGGER.exception("Unexpected error in WebSocket communication")

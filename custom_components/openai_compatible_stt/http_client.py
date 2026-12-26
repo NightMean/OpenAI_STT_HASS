@@ -10,7 +10,13 @@ import time
 from typing import Final
 import wave
 
-from aiohttp import ClientError, ClientResponseError, ClientTimeout, FormData
+from aiohttp import (
+    ClientError,
+    ClientResponse,
+    ClientResponseError,
+    ClientTimeout,
+    FormData,
+)
 
 from homeassistant.components.stt import (
     AudioFormats,
@@ -77,8 +83,7 @@ class OpenAIHTTPClient:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
-        # Convert BCP 47 language code to ISO 639-1 for OpenAI API
-        openai_language = convert_language_code(metadata.language)
+        openai_language = convert_language_code(metadata.language, self.model)
 
         form = FormData()
         if metadata.format == AudioFormats.OGG:
@@ -104,7 +109,10 @@ class OpenAIHTTPClient:
         # Some models reject the prompt field, so only send it when it is set
         if self.prompt:
             form.add_field("prompt", self.prompt)
-        form.add_field("temperature", str(self.temperature))
+        # OpenAI does not document temperature for the "languages" models, so do not
+        # send them the default
+        if self.temperature or not uses_language_list(self.model):
+            form.add_field("temperature", str(self.temperature))
         form.add_field("response_format", "json")
 
         _LOGGER.debug(
@@ -118,12 +126,17 @@ class OpenAIHTTPClient:
 
         return headers, form
 
-    def _read_reason(self, body: str) -> str:
+    async def _read_reason(self, response: ClientResponse) -> str:
         """Return the reason from an error body, which is not always JSON."""
         try:
-            return error_reason(json.loads(body), self.api_key)
+            body = await response.text(errors="replace")
+        except (ClientError, TimeoutError):
+            body = ""
+        try:
+            reason = error_reason(json.loads(body), self.api_key)
         except json.JSONDecodeError:
-            return error_reason(body, self.api_key)
+            reason = error_reason(body, self.api_key)
+        return reason or response.reason or "no details"
 
     async def _send_request(
         self,
@@ -138,25 +151,27 @@ class OpenAIHTTPClient:
             async with self.client.post(
                 url,
                 headers=headers,
-                data=form,
+                # aiohttp before 3.12 cannot send a FormData again after a redirect
+                data=form(),
                 timeout=ClientTimeout(total=HTTP_TIMEOUT),
             ) as response:
                 # A 301 or 302 redirect turns the POST into a GET without the audio
-                if response.method != "POST":
+                failed = response.method != "POST" or response.status >= 400
+                # A redirect to another server also drops the API key
+                if failed and response.history:
                     _LOGGER.error(
                         "%s redirects to %s. Set the API URL to the final address",
                         redact_url(url),
                         redact_url(str(response.url.with_query(None))),
                     )
-                    return SpeechResult("", SpeechResultState.ERROR)
                 if response.status >= 400:
                     _LOGGER.error(
                         "HTTP %d from %s: %s",
                         response.status,
                         redact_url(url),
-                        self._read_reason(await response.text(errors="replace"))
-                        or response.reason,
+                        await self._read_reason(response),
                     )
+                if failed:
                     return SpeechResult("", SpeechResultState.ERROR)
                 result = await response.json()
             _LOGGER.debug("API response: %s", result)
@@ -189,7 +204,7 @@ class OpenAIHTTPClient:
                     error_msg += f": {err.message}"
                 _LOGGER.error("%s - %s", error_msg, redact_url(url))
             else:
-                _LOGGER.error("HTTP error: %s", err)
+                _LOGGER.error("HTTP error: %s", redact_url(str(err)))
             return SpeechResult("", SpeechResultState.ERROR)
         except TimeoutError:
             _LOGGER.error(
